@@ -1,0 +1,97 @@
+using System;
+using Microsoft.Xna.Framework;
+using Terraria;
+using Terraria.ID;
+using Terraria.ModLoader;
+using TerrariaApi.Server;
+using TShockAPI;
+
+namespace HomingRanger
+{
+    [ApiVersion(2, 1)]
+    public class HomingRangerPlugin : TerrariaPlugin
+    {
+        public override string Name => "HomingRanger";
+        public override string Author => "you";
+        public override string Description => "Semua amunisi ranger milik player jadi homing. Proyektil musuh tidak terpengaruh.";
+        public override Version Version => new Version(1, 0, 0);
+
+        // Pengaturan
+        private const float Range = 480f;      // jarak cari target (pixel, 16 px = 1 tile)
+        private const float Turn = 0.14f;      // kekuatan belok per tick (0-1)
+        private const int SyncEvery = 2;       // kirim update ke client tiap N tick
+
+        private int _tick;
+
+        public HomingRangerPlugin(Main game) : base(game) { }
+
+        public override void Initialize()
+        {
+            ServerApi.Hooks.GameUpdate.Register(this, OnUpdate);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+                ServerApi.Hooks.GameUpdate.Deregister(this, OnUpdate);
+            base.Dispose(disposing);
+        }
+
+        private static bool IsPlayerAmmo(Projectile p)
+        {
+            if (!p.active || !p.friendly || p.hostile) return false;      // hanya serangan player
+            if (p.owner < 0 || p.owner >= Main.maxPlayers) return false;  // owner harus player
+            if (!Main.player[p.owner].active) return false;
+            if (p.DamageType != DamageClass.Ranged) return false;         // hanya ranged
+            // panah / peluru / dart / flare = aiStyle 1, roket = aiStyle 16
+            return p.arrow || p.aiStyle == 1 || p.aiStyle == 16;
+        }
+
+        private static NPC FindTarget(Projectile p)
+        {
+            NPC best = null;
+            float bestDist = Range;
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC n = Main.npc[i];
+                if (!n.active || !n.CanBeChasedBy(p)) continue;
+                float d = Vector2.Distance(p.Center, n.Center);
+                if (d >= bestDist) continue;
+                if (!Collision.CanHit(p.position, p.width, p.height, n.position, n.width, n.height)) continue;
+                bestDist = d;
+                best = n;
+            }
+            return best;
+        }
+
+        private void OnUpdate(EventArgs args)
+        {
+            _tick++;
+            bool sync = _tick % SyncEvery == 0;
+
+            for (int i = 0; i < Main.maxProjectiles; i++)
+            {
+                Projectile p = Main.projectile[i];
+                if (!IsPlayerAmmo(p)) continue;
+
+                float speed = p.velocity.Length();
+                if (speed < 1f) continue;
+
+                NPC target = FindTarget(p);
+                if (target == null) continue;
+
+                Vector2 dir = target.Center - p.Center;
+                if (dir == Vector2.Zero) continue;
+                dir.Normalize();
+
+                Vector2 v = Vector2.Lerp(p.velocity, dir * speed, Turn);
+                if (v == Vector2.Zero) continue;
+                v.Normalize();
+                p.velocity = v * speed; // kecepatan tetap, hanya arah yang berubah
+
+                if (sync)
+                    NetMessage.SendData((int)PacketTypes.ProjectileNew, -1, -1, null, i);
+            }
+        }
+    }
+}
